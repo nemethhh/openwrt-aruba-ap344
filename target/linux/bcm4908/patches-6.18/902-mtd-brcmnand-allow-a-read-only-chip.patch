@@ -1,0 +1,24 @@
+From: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+Subject: [PATCH] mtd: brcmnand: allow a read-only chip
+
+The Aruba AP-344 boot loader replaces the partition nodes before it starts
+Linux, and the "read-only" properties are lost. Read "read-only" from the
+chip node too. All partitions inherit it. Nothing changes without it.
+
+Signed-off-by: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+---
+--- a/drivers/mtd/nand/raw/brcmnand/brcmnand.c
++++ b/drivers/mtd/nand/raw/brcmnand/brcmnand.c
+@@ -3125,6 +3125,12 @@
+ 	if (ret)
+ 		return ret;
+ 
++	/* Partitions inherit this. The boot loader may rewrite their nodes. */
++	if (of_property_read_bool(nand_get_flash_node(chip), "read-only")) {
++		mtd->flags &= ~MTD_WRITEABLE;
++		dev_info(dev, "chip is read-only\n");
++	}
++
+ 	ret = mtd_device_parse_register(mtd, part_probe_types, NULL, NULL, 0);
+ 	if (ret)
+ 		nand_cleanup(chip);
