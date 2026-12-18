@@ -1,0 +1,373 @@
+From: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+Subject: [PATCH] arm64: dts: broadcom: bcm4908: add Aruba AP-344
+
+Aruba AP-344: BCM4908 SoC, 512 MiB RAM, 128 MiB NAND, two BCM4366 radios
+on PCIe, a 1G port (E1) and a 2.5G port (E0, external BCM84880 PHY).
+
+This device tree is for netboot. The whole NAND is read-only.
+
+The boot loader (apboot) needs some changes from a normal BCM4908 board:
+ - /cpus with two address cells, or the secondary CPUs do not start.
+ - "brcm,NANDCS", other partition labels and "read-only" on the chip.
+   apboot replaces the partition nodes, and its ubi.mtd= options must
+   not match.
+ - "rdinit=/init" in bootargs, or ujail fails.
+ - E1 as a fixed 1G link: its PHY does not answer MDIO under apboot.
+ - The external watchdog is turned off with a GPIO hog.
+
+The Bluetooth chip stays in reset. It is wired to the root console and
+its old firmware accepts updates over the air (CVE-2018-7080).
+
+Signed-off-by: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+---
+--- a/arch/arm64/boot/dts/broadcom/bcmbca/Makefile
++++ b/arch/arm64/boot/dts/broadcom/bcmbca/Makefile
+@@ -3,6 +3,7 @@
+ 				bcm4906-netgear-r8000p.dtb \
+ 				bcm4906-tplink-archer-c2300-v1.dtb \
+ 				bcm4906-zyxel-ex3510b.dtb \
++				bcm4908-aruba-ap-344.dtb \
+ 				bcm4908-asus-gt-ac5300.dtb \
+ 				bcm4908-netgear-raxe500.dtb \
+ 				bcm94908.dtb \
+--- /dev/null
++++ b/arch/arm64/boot/dts/broadcom/bcmbca/bcm4908-aruba-ap-344.dts
+@@ -0,0 +1,338 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
++/*
++ * Aruba AP-344 (Broadcom BCM4908), stock board name "Masterson".
++ *
++ * E1: switch port 3, internal 1G PHY.
++ * E0: switch port 7 - SerDes - external BCM84880 2.5G PHY.
++ * apboot writes the real RAM size (512 MiB) to the memory node.
++ */
++
++#include "bcm4908.dtsi"
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/input/input.h>
++#include <dt-bindings/leds/common.h>
++
++/ {
++	compatible = "aruba,ap-344", "brcm,bcm4908", "brcm,bcmbca";
++	model = "Aruba AP-344";
++
++	aliases {
++		led-boot = &led_status_amber;
++		led-failsafe = &led_status_red;
++		led-running = &led_status_green;
++		led-upgrade = &led_status_amber;
++	};
++
++	/*
++	 * apboot passes rdinit=/sbin/init and appends this text. The last one
++	 * wins. Without /init the root stays on rootfs and ujail fails.
++	 */
++	chosen {
++		bootargs = "rdinit=/init";
++	};
++
++	memory@0 {
++		device_type = "memory";
++		reg = <0x00 0x00 0x00 0x08000000>;
++	};
++};
++
++&mdio {
++	/*
++	 * BCM8488x 2.5G PHY of E0. apboot loads its firmware over MDIO and
++	 * Linux does not. GPIO31 (low) is its reset and clears the firmware,
++	 * so do not describe it as reset-gpios.
++	 */
++	phy_e0: ethernet-phy@1e {
++		compatible = "ethernet-phy-ieee802.3-c45";
++		reg = <0x1e>;
++	};
++};
++
++&ports {
++	/* Not wired. Without this they show up once MDIO works. */
++	port@0 {
++		status = "disabled";
++	};
++
++	port@1 {
++		status = "disabled";
++	};
++
++	port@2 {
++		status = "disabled";
++	};
++
++	/* E0 uplink: switch port 7 - SerDes - external 2.5G PHY */
++	port@7 {
++		reg = <7>;
++		label = "wan";
++		phy-mode = "2500base-x";
++		phy-handle = <&phy_e0>;
++	};
++
++	/*
++	 * E1, 1G.
++	 * The internal GPHY (phy@11) does not answer MDIO under apboot
++	 * (retail CFE powers/exposes it; apboot does not), so the bcm_sf2
++	 * PHY probe returns -ENODEV and the port never registers. The GPHY
++	 * still auto-negotiates 1G link on its own, so drive the switch MAC
++	 * with a fixed 1G link and drop the unreachable phy-handle.
++	 */
++	port@3 {
++		label = "lan";
++		/delete-property/ phy-handle;
++
++		fixed-link {
++			speed = <1000>;
++			full-duplex;
++		};
++	};
++};
++
++/*
++ * Boot all four cores. apboot parks the secondaries in a spin-table stub and
++ * learns the release word by walking the FDT: it reads cpu-release-addr one
++ * cell at a time, looping "/cpus #address-cells" times. Mainline bcm4908.dtsi
++ * declares #address-cells = <1> but stores cpu-release-addr as two cells, so
++ * apboot takes only the high cell (0x0), writes a null pen, and the secondaries
++ * branch into garbage ("CPUx: failed in unknown state : 0x0"). Match the scheme
++ * apboot (and the stock ArubaOS DT) expect: two address cells, two-cell reg.
++ * The release word 0xff8 stays inside the existing cfe-stub@0 reservation.
++ */
++&{/cpus} {
++	#address-cells = <2>;
++};
++
++&cpu0 { reg = <0x0 0x0>; };
++&cpu1 { reg = <0x0 0x1>; };
++&cpu2 { reg = <0x0 0x2>; };
++&cpu3 { reg = <0x0 0x3>; };
++
++/*
++ * Disable the external GPIO watchdog from Linux, so apboot's `nodog` is no
++ * longer needed before boot. Its enable line is GPIO73 = bank 2, line 9 on the
++ * bcm6345-gpio controller (dirout 0xff800508, data 0xff800530, bit 0x200).
++ * apboot arms it in early init and the board resets after a fixed ~185 s if the
++ * line is neither kicked nor cleared. Bank 2 is disabled in bcm4908.dtsi, so
++ * enable it and hog the line low (= disabled); the hog is applied when the
++ * gpiochip registers, early in boot and long before the 185 s timeout.
++ */
++&gpio2 {
++	status = "okay";
++
++	ext-wdt-disable-hog {
++		gpio-hog;
++		gpios = <9 GPIO_ACTIVE_HIGH>;
++		output-low;
++		line-name = "ext-wdt-enable";
++	};
++};
++
++/ {
++	leds {
++		compatible = "gpio-leds";
++
++		led_status_green: led-status-green {
++			function = LED_FUNCTION_STATUS;
++			color = <LED_COLOR_ID_GREEN>;
++			gpios = <&gpio0 26 GPIO_ACTIVE_HIGH>;
++		};
++
++		led_status_amber: led-status-amber {
++			function = LED_FUNCTION_STATUS;
++			color = <LED_COLOR_ID_AMBER>;
++			gpios = <&gpio0 27 GPIO_ACTIVE_HIGH>;
++		};
++
++		led_status_red: led-status-red {
++			function = LED_FUNCTION_STATUS;
++			color = <LED_COLOR_ID_RED>;
++			gpios = <&gpio0 28 GPIO_ACTIVE_HIGH>;
++		};
++
++		led-radio-green {
++			function = LED_FUNCTION_WLAN;
++			color = <LED_COLOR_ID_GREEN>;
++			gpios = <&gpio0 29 GPIO_ACTIVE_HIGH>;
++		};
++
++		led-radio-amber {
++			function = LED_FUNCTION_WLAN;
++			color = <LED_COLOR_ID_AMBER>;
++			gpios = <&gpio0 30 GPIO_ACTIVE_HIGH>;
++		};
++
++		/* GPIO79 */
++		led-radio-blue {
++			function = LED_FUNCTION_WLAN;
++			color = <LED_COLOR_ID_BLUE>;
++			gpios = <&gpio2 15 GPIO_ACTIVE_HIGH>;
++		};
++	};
++
++	/* The GPIO controller has no interrupts, so poll. */
++	gpio-keys-polled {
++		compatible = "gpio-keys-polled";
++		poll-interval = <100>;
++
++		button-reset {
++			label = "reset";
++			linux,code = <KEY_RESTART>;
++			gpios = <&gpio0 4 GPIO_ACTIVE_LOW>;
++		};
++	};
++};
++
++/*
++ * Keep the Bluetooth chip in reset. It is wired to the serial console, which is
++ * a root shell, and old stock firmware accepts updates over the air
++ * (CVE-2018-7080).
++ */
++&gpio0 {
++	ble-reset-hog {
++		gpio-hog;
++		gpios = <20 GPIO_ACTIVE_HIGH>;
++		output-low;
++		line-name = "ble-reset";
++	};
++};
++
++&nand_controller {
++	status = "okay";
++};
++
++/*
++ * apboot looks for the exact string "brcm,nandcs" and replaces the partitions
++ * below it. Linux ignores upper and lower case here, apboot does not.
++ * "read-only" on the chip protects all partitions, also if apboot finds it.
++ * Do not add nand-on-flash-bbt: Linux would write a table into the last
++ * blocks, and they hold stock UBI data.
++ */
++&nandcs {
++	compatible = "brcm,NANDCS";
++	brcm,nand-ecc-use-strap;
++	read-only;
++
++	partitions {
++		compatible = "fixed-partitions";
++		#address-cells = <1>;
++		#size-cells = <1>;
++
++		/* apboot passes ubi.mtd=pdata ubi.mtd=aos. Names must not match. */
++		partition@0 {
++			label = "stock-apboot";
++			reg = <0x0 0x300000>;
++			read-only;
++		};
++
++		partition@300000 {
++			label = "stock-panic-dump";
++			reg = <0x300000 0x80000>;
++			read-only;
++		};
++
++		partition@380000 {
++			label = "stock-pdata";
++			reg = <0x380000 0x200000>;
++			read-only;
++		};
++
++		partition@580000 {
++			label = "stock-aos";
++			reg = <0x580000 0x7a80000>;
++			read-only;
++		};
++	};
++};
++
++/* VBUS enable (GPIO64) and fault (GPIO63) are both active low. */
++&usb_phy {
++	brcm,ioc = <1>;
++	brcm,ipp = <1>;
++	pinctrl-names = "default";
++	pinctrl-0 = <&pins_usb0_pwr>;
++	status = "okay";
++};
++
++&ehci {
++	status = "okay";
++};
++
++&ohci {
++	status = "okay";
++};
++
++&xhci {
++	status = "okay";
++};
++
++&{/bus@ff800000/i2c@2100} {
++	#address-cells = <1>;
++	#size-cells = <0>;
++	status = "okay";
++
++	/* Stock selects the AT97SC3204 protocol for this board. */
++	tpm@29 {
++		compatible = "atmel,at97sc3204t";
++		reg = <0x29>;
++	};
++
++	/* Stock setup: 10 mOhm shunt, 80 mV range (8 A full scale). */
++	power-monitor@40 {
++		compatible = "renesas,isl28022";
++		reg = <0x40>;
++		shunt-resistor-micro-ohms = <10000>;
++		renesas,shunt-range-microvolt = <80000>;
++	};
++};
++
++/* Without a clock the driver assumes 27 MHz and fires too early. */
++&{/bus@ff800000/timer-mfd@400/watchdog@28} {
++	clocks = <&periph_clk>;
++};
++
++/* Radio 0 (5 GHz), PCI 0000:01:00.0. */
++&pcie1 {
++	status = "okay";
++
++	pcie@0,0 {
++		device_type = "pci";
++		reg = <0x0 0x0 0x0 0x0 0x0>;
++		bus-range = <0x01 0xff>;
++		#address-cells = <3>;
++		#size-cells = <2>;
++		ranges;
++
++		/* No brcm,ccode-map: the firmware has only the region XT/67. */
++		wifi@0,0 {
++			compatible = "brcm,bcm4329-fmac";
++			reg = <0x10000 0x0 0x0 0x0 0x0>;
++			/*
++			 * 5 GHz filter switch: GPIO14 high, GPIO15 low. The stock
++			 * OS uses the same levels in its normal (2.4 + 5 GHz) mode.
++			 */
++			brcm,chip-gpio-out = <0xc000 0x4000>;
++		};
++	};
++};
++
++/* Radio 1 (2.4 GHz), PCI 0001:01:00.0. */
++&pcie2 {
++	status = "okay";
++
++	pcie@0,0 {
++		device_type = "pci";
++		reg = <0x0 0x0 0x0 0x0 0x0>;
++		bus-range = <0x01 0xff>;
++		#address-cells = <3>;
++		#size-cells = <2>;
++		ranges;
++
++		/* No brcm,ccode-map: the firmware has only the region XT/67. */
++		wifi@0,0 {
++			compatible = "brcm,bcm4329-fmac";
++			reg = <0x10000 0x0 0x0 0x0 0x0>;
++		};
++	};
++};

@@ -8,6 +8,10 @@ bcm4908_setup_interfaces()
 	local board="$1"
 
 	case "$board" in
+	aruba,ap-344)
+		# E1 is "lan", the 2.5G port E0 is "wan".
+		ucidef_set_interfaces_lan_wan "lan" "wan"
+		;;
 	asus,gt-ac5300)
 		ucidef_set_interface_lan "lan1 lan2 lan5 lan6 sw"
 		;;

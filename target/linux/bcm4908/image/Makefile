@@ -87,6 +87,24 @@ define Device/asus_gt-ac5300
 endef
 TARGET_DEVICES += asus_gt-ac5300
 
+# apboot crashes if the device tree inside the FIT is not aligned to 8 bytes.
+# With this FIT layout it is aligned when (kernel size % 8) is 4.
+define Build/ap344-pad-kernel
+	size=$$(stat -c %s $@); truncate -s $$(((size + 3) / 8 * 8 + 4)) $@
+endef
+
+define Device/aruba_ap-344
+  DEVICE_VENDOR := Aruba
+  DEVICE_MODEL := AP-344
+  DEVICE_DTS := broadcom/bcmbca/bcm4908-aruba-ap-344
+  KERNEL_LOADADDR := 0x80000
+  KERNEL_ENTRY := 0x80000
+  # apboot boots a FIT with an lzma kernel at 0x80000, like the stock image.
+  KERNEL_INITRAMFS := kernel-bin | lzma | ap344-pad-kernel | fit lzma $$(DTS_DIR)/$$(DEVICE_DTS).dtb
+  IMAGES :=
+endef
+TARGET_DEVICES += aruba_ap-344
+
 define Device/asus_gt-ax6000
   DEVICE_VENDOR := ASUS
   DEVICE_MODEL := GT-AX6000
