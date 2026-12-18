@@ -1,0 +1,43 @@
+From: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+Subject: [PATCH] PCI: brcmstb: unmask MSI in CPU_INTR1 on BCM4908
+
+BCM4908 has one more interrupt controller, CPU_INTR1, between the PCIe core
+and the GIC. It masks everything at reset, so no MSI reaches the CPU.
+
+The Broadcom SDK driver clears one mask bit when it enables MSI:
+CPU_INTR1_PCIE_MSI_INTR_CPU_INTR (bit 9) for core revision 3.03 and newer,
+CPU_INTR1_PCIE_INTR_CPU_INTR (bit 5) for older ones. Do the same.
+
+https://github.com/openwrt/openwrt/pull/24902 found the same problem. It
+also unmasks INTx, which this board does not use.
+
+Signed-off-by: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+---
+--- a/drivers/pci/controller/pcie-brcmstb.c
++++ b/drivers/pci/controller/pcie-brcmstb.c
+@@ -154,6 +154,11 @@
+ #define  MSI_INT_MASK_SET		0x10
+ #define  MSI_INT_MASK_CLR		0x14
+ 
++/* BCM4908: L1 interrupt controller between the PCIe core and the GIC */
++#define PCIE_CPU_INTR1_MASK_CLR			0x940c
++#define  PCIE_CPU_INTR1_PCIE_INTR_MASK		BIT(5)
++#define  PCIE_CPU_INTR1_MSI_INTR_MASK		BIT(9)
++
+ #define  PCIE_RGR1_SW_INIT_1_PERST_MASK			0x1
+ #define  PCIE_RGR1_SW_INIT_1_PERST_SHIFT		0x0
+ 
+@@ -688,6 +693,13 @@ static int brcm_pcie_enable_msi(struct b
+ 	irq_set_chained_handler_and_data(msi->irq, brcm_pcie_msi_isr, msi);
+ 
+ 	brcm_msi_set_regs(msi);
++
++	/* BCM4908 masks all L1 interrupts at reset. */
++	if (pcie->cfg->soc_base == BCM4908)
++		writel(msi->legacy ? PCIE_CPU_INTR1_PCIE_INTR_MASK :
++				     PCIE_CPU_INTR1_MSI_INTR_MASK,
++		       pcie->base + PCIE_CPU_INTR1_MASK_CLR);
++
+ 	pcie->msi = msi;
+ 
+ 	return 0;

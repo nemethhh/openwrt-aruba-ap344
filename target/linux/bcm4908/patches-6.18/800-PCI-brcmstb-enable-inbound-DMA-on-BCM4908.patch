@@ -1,0 +1,28 @@
+From: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+Subject: [PATCH] PCI: brcmstb: enable inbound DMA on BCM4908
+
+The bridge to the SoC bus (UBUS) blocks device DMA until ACCESS_EN is set
+in the remap register of the inbound BAR. The Broadcom SDK driver sets the
+same bit (MISC_UBUS_BAR_CONFIG_ACCESS_EN) for BAR1. This driver uses BAR2,
+so the register is 0x40b4 (BAR1 register + 8).
+
+Same change as in https://github.com/openwrt/openwrt/pull/24902, where it
+was tested on a BCM4906 board.
+
+Signed-off-by: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+---
+--- a/drivers/pci/controller/pcie-brcmstb.c
++++ b/drivers/pci/controller/pcie-brcmstb.c
+@@ -1055,8 +1055,11 @@
+ 		 *     Do nothing.
+ 		 * 7712:
+ 		 *     All of their BARs need to be set.
++		 * 4908:
++		 *     Device DMA is blocked until ACCESS_EN is set.
+ 		 */
+-		if (pcie->cfg->soc_base == BCM7712) {
++		if (pcie->cfg->soc_base == BCM7712 ||
++		    (pcie->cfg->soc_base == BCM4908 && size)) {
+ 			/* BUS remap register settings */
+ 			reg_offset = brcm_ubus_reg_offset(i);
+ 			tmp = lower_32_bits(cpu_addr) & ~0xfff;
