@@ -1,0 +1,31 @@
+#!/bin/sh /etc/rc.common
+
+# Before "boot" (10), which loads brcmfmac.
+START=09
+
+PCI=/sys/bus/pci/devices
+
+give_radio() {
+	[ -e "$PCI/$1/driver_override" ] || return
+	echo bcma-next-pci-bridge > "$PCI/$1/driver_override"
+	found=1
+}
+
+# The module also matches the other radios: keep them for brcmfmac.
+keep_radio() {
+	[ "$(cat "$1/vendor")" = 0x14e4 ] || return
+	case $(cat "$1/class") in 0x0280*) ;; *) return;; esac
+	[ "$(cat "$1/driver_override")" = bcma-next-pci-bridge ] && return
+	echo brcmfmac > "$1/driver_override"
+}
+
+start() {
+	local found= dev
+
+	config_load b43-next
+	config_list_foreach main radio give_radio
+	[ -n "$found" ] || return 0
+
+	for dev in "$PCI"/*; do keep_radio "$dev"; done
+	modprobe b43-next
+}

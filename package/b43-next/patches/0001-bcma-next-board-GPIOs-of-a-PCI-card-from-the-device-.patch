@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 01:42:18 +0200
+Subject: [PATCH 1/2] bcma-next: board GPIOs of a PCI card from the device tree
+
+The Aruba AP-344 switches the 5 GHz filter of its radio 0 with the radio
+chip's GPIOs 14 (high) and 15 (low). "brcm,chip-gpio-out" is the property
+of our brcmfmac patch.
+
+Tested with the two GPIOs swapped back and forth, by the microcode's counter
+at 0x0110 of the shared memory (inference: it counts receptions). In 4 s it
+rises by 483 and 406 on channel 36 with this setting, by 13 and 15 with the
+other one; on 44 by 630 and 876, and by 9 and 19. Channels 100 and 149 show
+no clear difference.
+
+Not for upstream as it is: the property has no binding.
+
+Signed-off-by: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ bcma-next/host_pci.c | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/bcma-next/host_pci.c b/bcma-next/host_pci.c
+index 40bdfad..6d99d99 100644
+--- a/bcma-next/host_pci.c
++++ b/bcma-next/host_pci.c
+@@ -8,6 +8,7 @@
+ #include "bcmn_private.h"
+ #include <linux/slab.h>
+ #include <bcma-next/bcmn.h>
++#include <linux/of.h>
+ #include <linux/pci.h>
+ #include <linux/module.h>
+ 
+@@ -184,6 +185,23 @@ static const struct bcmn_host_ops bcmn_host_pci_ops = {
+ 	.awrite32_wrap2	= bcmn_host_pci_awrite32_wrap2,
+ };
+ 
++/*
++ * Chip GPIOs that switch board parts, such as an antenna filter, from the
++ * device tree: "brcm,chip-gpio-out" is <mask levels>.
++ */
++static void bcmn_host_pci_board_gpios(struct bcmn_bus *bus)
++{
++	u32 gpio[2];
++
++	if (!bus->drv_cc.core ||
++	    of_property_read_u32_array(bus->dev->of_node, "brcm,chip-gpio-out",
++				       gpio, ARRAY_SIZE(gpio)))
++		return;
++	/* The level first, then the output */
++	bcmn_chipco_gpio_out(&bus->drv_cc, gpio[0], gpio[1]);
++	bcmn_chipco_gpio_outen(&bus->drv_cc, gpio[0], gpio[0]);
++}
++
+ static int bcmn_host_pci_probe(struct pci_dev *dev,
+ 			       const struct pci_device_id *id)
+ {
+@@ -247,6 +265,7 @@ static int bcmn_host_pci_probe(struct pci_dev *dev,
+ 		bcmn_unregister_cores(bus);
+ 		return err;
+ 	}
++	bcmn_host_pci_board_gpios(bus);
+ 
+ 	pci_set_drvdata(dev, bus);
+ 
