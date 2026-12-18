@@ -1,0 +1,108 @@
+From: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+Subject: [PATCH] brcmfmac: keep a tx power set before the interface is up
+
+brcmf_cfg80211_set_tx_power() returns -EIO while the interface is down
+and the value is lost. OpenWrt sets the tx power at that moment, so the
+AP runs with the firmware maximum. Store the value and apply it when the
+firmware is brought up.
+
+Signed-off-by: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+---
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
+@@ -2687,22 +2687,40 @@
+ 	return err;
+ }
+ 
++static s32 brcmf_apply_tx_power(struct brcmf_cfg80211_info *cfg)
++{
++	struct brcmf_if *ifp = netdev_priv(cfg_to_ndev(cfg));
++	struct brcmf_pub *drvr = cfg->pub;
++	s32 disable;
++	s32 err;
++
++	if (!cfg->qtxpower)
++		return 0;
++
++	/* Make sure radio is off or on as far as software is concerned */
++	disable = WL_RADIO_SW_DISABLE << 16;
++	err = brcmf_fil_cmd_int_set(ifp, BRCMF_C_SET_RADIO, disable);
++	if (err)
++		bphy_err(drvr, "WLC_SET_RADIO error (%d)\n", err);
++
++	err = brcmf_fil_iovar_int_set(ifp, "qtxpower", cfg->qtxpower);
++	if (err)
++		bphy_err(drvr, "qtxpower error (%d)\n", err);
++
++	return err;
++}
++
+ static s32
+ brcmf_cfg80211_set_tx_power(struct wiphy *wiphy, struct wireless_dev *wdev,
+ 			    int radio_idx, enum nl80211_tx_power_setting type,
+ 			    s32 mbm)
+ {
+ 	struct brcmf_cfg80211_info *cfg = wiphy_to_cfg(wiphy);
+-	struct net_device *ndev = cfg_to_ndev(cfg);
+-	struct brcmf_if *ifp = netdev_priv(ndev);
+ 	struct brcmf_pub *drvr = cfg->pub;
+-	s32 err;
+-	s32 disable;
++	s32 err = 0;
+ 	u32 qdbm = 127;
+ 
+ 	brcmf_dbg(TRACE, "Enter %d %d\n", type, mbm);
+-	if (!check_vif_up(ifp->vif))
+-		return -EIO;
+ 
+ 	switch (type) {
+ 	case NL80211_TX_POWER_AUTOMATIC:
+@@ -2724,15 +2742,11 @@
+ 		err = -EINVAL;
+ 		goto done;
+ 	}
+-	/* Make sure radio is off or on as far as software is concerned */
+-	disable = WL_RADIO_SW_DISABLE << 16;
+-	err = brcmf_fil_cmd_int_set(ifp, BRCMF_C_SET_RADIO, disable);
+-	if (err)
+-		bphy_err(drvr, "WLC_SET_RADIO error (%d)\n", err);
+ 
+-	err = brcmf_fil_iovar_int_set(ifp, "qtxpower", qdbm);
+-	if (err)
+-		bphy_err(drvr, "qtxpower error (%d)\n", err);
++	cfg->qtxpower = qdbm;
++	/* If not up yet, brcmf_config_dongle() applies it. */
++	if (cfg->dongle_up)
++		err = brcmf_apply_tx_power(cfg);
+ 
+ done:
+ 	brcmf_dbg(TRACE, "Exit %d (qdbm)\n", qdbm & ~WL_TXPWR_OVERRIDE);
+@@ -7870,6 +7884,10 @@
+ 		goto default_conf_out;
+ 	}
+ 
++	err = brcmf_apply_tx_power(cfg);
++	if (err)
++		goto default_conf_out;
++
+ 	cfg->dongle_up = true;
+ default_conf_out:
+ 
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.h
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.h
+@@ -352,6 +352,7 @@
+  * @ibss_starter: indicates this sta is ibss starter.
+  * @pwr_save: indicate whether dongle to support power save mode.
+  * @dongle_up: indicate whether dongle up or not.
++ * @qtxpower: requested "qtxpower" value, 0 if user space never set it.
+  * @roam_on: on/off switch for dongle self-roaming.
+  * @scan_tried: indicates if first scan attempted.
+  * @dcmd_buf: dcmd buffer.
+@@ -383,6 +384,7 @@
+ 	bool ibss_starter;
+ 	bool pwr_save;
+ 	bool dongle_up;
++	u32 qtxpower;
+ 	bool scan_tried;
+ 	u8 *dcmd_buf;
+ 	u8 *extra_buf;

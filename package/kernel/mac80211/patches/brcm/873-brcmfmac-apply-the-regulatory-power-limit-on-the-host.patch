@@ -1,0 +1,155 @@
+From: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+Subject: [PATCH] brcmfmac: apply the regulatory power limit on the host
+
+Without a country map brcmfmac never sends the country to the firmware.
+The BCM4366 firmware has one built-in region, XT/67, which allows up to
+22 dBm. Limit qtxpower to the cfg80211 power of the AP channel, minus the
+gain of several tx chains. A station uses the lowest limit of all enabled
+channels. Do not set WL_TXPWR_OVERRIDE in this case: the wl tool
+describes it as "disable regulatory and other limitations".
+
+Signed-off-by: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+---
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
+@@ -2687,15 +2687,71 @@
+ 	return err;
+ }
+ 
++static bool brmcf_use_iso3166_ccode_fallback(struct brcmf_pub *drvr);
++
++/* Without a country map the firmware never learns the country, so its own
++ * limits can be higher than the regulatory ones.
++ */
++static bool brcmf_fw_ignores_country(struct brcmf_pub *drvr)
++{
++	return !drvr->settings->country_codes &&
++	       !brmcf_use_iso3166_ccode_fallback(drvr);
++}
++
++/* Return the regulatory limit for one tx chain in quarter dBm. Antenna gain
++ * is not known here and not subtracted.
++ */
++static u32 brcmf_reg_qtxpower(struct brcmf_cfg80211_info *cfg)
++{
++	/* 10 * log10(chains) in quarter dB, rounded up */
++	static const u8 chain_qdb[] = { 0, 0, 13, 20, 25 };
++	struct wiphy *wiphy = cfg_to_wiphy(cfg);
++	struct ieee80211_supported_band *band;
++	struct ieee80211_channel *chan;
++	int max_power = 127 / 4;
++	u32 txchain;
++	u32 nchain = 4;
++	int i, j;
++
++	if (cfg->ap_chan) {
++		max_power = min(max_power, cfg->ap_chan->max_power);
++	} else {
++		/* A station can use any channel: take the lowest limit. */
++		for (i = 0; i < NUM_NL80211_BANDS; i++) {
++			band = wiphy->bands[i];
++			if (!band)
++				continue;
++			for (j = 0; j < band->n_channels; j++) {
++				chan = &band->channels[j];
++				if (!(chan->flags & IEEE80211_CHAN_DISABLED))
++					max_power = min(max_power,
++							chan->max_power);
++			}
++		}
++	}
++
++	if (!brcmf_fil_iovar_int_get(brcmf_get_ifp(cfg->pub, 0), "txchain",
++				     &txchain))
++		nchain = clamp(hweight32(txchain), 1, 4);
++
++	return max(4 * max_power - chain_qdb[nchain], 0);
++}
++
+ static s32 brcmf_apply_tx_power(struct brcmf_cfg80211_info *cfg)
+ {
+ 	struct brcmf_if *ifp = netdev_priv(cfg_to_ndev(cfg));
+ 	struct brcmf_pub *drvr = cfg->pub;
++	u32 qdbm = cfg->qtxpower;
+ 	s32 disable;
+ 	s32 err;
+ 
+-	if (!cfg->qtxpower)
++	if (brcmf_fw_ignores_country(drvr)) {
++		/* WL_TXPWR_OVERRIDE would switch off the firmware limits. */
++		qdbm = qdbm ? qdbm & ~WL_TXPWR_OVERRIDE : 127;
++		qdbm = min(qdbm, brcmf_reg_qtxpower(cfg));
++	} else if (!qdbm) {
+ 		return 0;
++	}
+ 
+ 	/* Make sure radio is off or on as far as software is concerned */
+ 	disable = WL_RADIO_SW_DISABLE << 16;
+@@ -2703,7 +2759,7 @@
+ 	if (err)
+ 		bphy_err(drvr, "WLC_SET_RADIO error (%d)\n", err);
+ 
+-	err = brcmf_fil_iovar_int_set(ifp, "qtxpower", cfg->qtxpower);
++	err = brcmf_fil_iovar_int_set(ifp, "qtxpower", qdbm);
+ 	if (err)
+ 		bphy_err(drvr, "qtxpower error (%d)\n", err);
+ 
+@@ -5329,6 +5385,11 @@
+ 			goto exit;
+ 		}
+ 
++		cfg->ap_chan = settings->chandef.chan;
++		err = brcmf_apply_tx_power(cfg);
++		if (err)
++			goto exit;
++
+ 		if (crypto->psk) {
+ 			brcmf_dbg(INFO, "using PSK offload\n");
+ 			profile->use_fwauth |= BIT(BRCMF_PROFILE_FWAUTH_PSK);
+@@ -5422,6 +5483,7 @@
+ 
+ exit:
+ 	if ((err) && (!mbss)) {
++		cfg->ap_chan = NULL;
+ 		brcmf_set_mpc(ifp, 1);
+ 		brcmf_configure_arp_nd_offload(ifp, true);
+ 	}
+@@ -5485,6 +5547,9 @@
+ 		if (err < 0)
+ 			bphy_err(drvr, "BRCMF_C_UP error %d\n", err);
+ 
++		cfg->ap_chan = NULL;
++		brcmf_apply_tx_power(cfg);
++
+ 		brcmf_vif_clear_mgmt_ies(ifp->vif);
+ 	} else {
+ 		bss_enable.bsscfgidx = cpu_to_le32(ifp->bsscfgidx);
+@@ -8315,6 +8380,10 @@
+ 	s32 err;
+ 	int i;
+ 
++	/* cfg80211 has just updated the channel power limits. */
++	if (cfg->dongle_up)
++		brcmf_apply_tx_power(cfg);
++
+ 	err = brcmf_fil_iovar_data_get(ifp, "country", &ccreq, sizeof(ccreq));
+ 	if (err) {
+ 		bphy_err(drvr, "Country code iovar returned err = %d\n", err);
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.h
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.h
+@@ -353,6 +353,7 @@
+  * @pwr_save: indicate whether dongle to support power save mode.
+  * @dongle_up: indicate whether dongle up or not.
+  * @qtxpower: requested "qtxpower" value, 0 if user space never set it.
++ * @ap_chan: channel of the running AP, NULL if there is none.
+  * @roam_on: on/off switch for dongle self-roaming.
+  * @scan_tried: indicates if first scan attempted.
+  * @dcmd_buf: dcmd buffer.
+@@ -385,6 +386,7 @@
+ 	bool pwr_save;
+ 	bool dongle_up;
+ 	u32 qtxpower;
++	struct ieee80211_channel *ap_chan;
+ 	bool scan_tried;
+ 	u8 *dcmd_buf;
+ 	u8 *extra_buf;
