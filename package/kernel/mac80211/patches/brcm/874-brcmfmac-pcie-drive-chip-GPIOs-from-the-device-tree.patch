@@ -1,0 +1,58 @@
+From: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+Subject: [PATCH] brcmfmac: pcie: drive chip GPIOs from the device tree
+
+On the Aruba AP-344, GPIO 14 and 15 of the radio chip select the 5 GHz
+filter of radio 0. The stock driver sets them. Nothing does it with
+brcmfmac, and the antenna path loses 30 dB or more in both directions.
+
+The NVRAM keys "wl0gpio14=1" and "wl0gpio15=0" do not help: the firmware
+handles them as LEDs and dims them, so the pin is high only 14% of the time.
+
+Add the property "brcm,chip-gpio-out" = <mask levels>.
+
+Signed-off-by: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+---
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
+@@ -6,6 +6,7 @@
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/firmware.h>
++#include <linux/of.h>
+ #include <linux/pci.h>
+ #include <linux/vmalloc.h>
+ #include <linux/delay.h>
+@@ -2136,6 +2137,24 @@
+ #define BRCMF_PCIE_FW_CLM	2
+ #define BRCMF_PCIE_FW_TXCAP	3
+ 
++/* Drive chip GPIOs that switch board parts, for example an antenna filter.
++ * The firmware does not know them. "brcm,chip-gpio-out" is <mask levels>.
++ */
++static void brcmf_pcie_set_chip_gpios(struct brcmf_pciedev_info *devinfo)
++{
++	u32 gpio[2];
++
++	if (of_property_read_u32_array(devinfo->pdev->dev.of_node,
++				       "brcm,chip-gpio-out", gpio, 2))
++		return;
++
++	brcmf_pcie_select_core(devinfo, BCMA_CORE_CHIPCOMMON);
++	/* Set the level first, then enable the output. */
++	WRITECC32(devinfo, gpioout,
++		  (READCC32(devinfo, gpioout) & ~gpio[0]) | gpio[1]);
++	WRITECC32(devinfo, gpioouten, READCC32(devinfo, gpioouten) | gpio[0]);
++}
++
+ static void brcmf_pcie_setup(struct device *dev, int ret,
+ 			     struct brcmf_fw_request *fwreq)
+ {
+@@ -2192,6 +2211,8 @@
+ 	ret = brcmf_pcie_init_scratchbuffers(devinfo);
+ 	if (ret)
+ 		goto fail;
++
++	brcmf_pcie_set_chip_gpios(devinfo);
+ 
+ 	brcmf_pcie_select_core(devinfo, BCMA_CORE_PCIE2);
+ 	ret = brcmf_pcie_request_irq(devinfo);
