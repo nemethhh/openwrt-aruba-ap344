@@ -1,0 +1,34 @@
+From: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+Subject: [PATCH] brcmfmac: treat an empty CLM or TxCap file as missing
+
+These files are optional. On the Aruba AP-344 two radios ask for the same
+missing file at the same time. In 1 of about 15 boots one radio got an
+empty file instead of an error. The driver sent it to the firmware, which
+refused it, and the radio did not start:
+
+  brcmf_c_download_blob: clmload (0 byte file) failed (-52)
+
+Signed-off-by: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+---
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/common.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/common.c
+@@ -186,7 +186,8 @@
+ 	brcmf_dbg(TRACE, "Enter\n");
+ 
+ 	err = brcmf_bus_get_blob(bus, &fw, BRCMF_BLOB_CLM);
+-	if (err || !fw) {
++	if (err || !fw || !fw->size) {
++		release_firmware(fw);
+ 		brcmf_info("no clm_blob available (err=%d), device may have limited channels available\n",
+ 			   err);
+ 		return 0;
+@@ -209,7 +210,8 @@
+ 	brcmf_dbg(TRACE, "Enter\n");
+ 
+ 	err = brcmf_bus_get_blob(bus, &fw, BRCMF_BLOB_TXCAP);
+-	if (err || !fw) {
++	if (err || !fw || !fw->size) {
++		release_firmware(fw);
+ 		brcmf_info("no txcap_blob available (err=%d)\n", err);
+ 		return 0;
+ 	}
