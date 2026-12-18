@@ -66,7 +66,7 @@ for (let phy_name, phy in wlan) {
 		let s = "wireless." + name;
 		let si = "wireless.default_" + name;
 
-		let band_name = filter(bands_order, (b) => radio.bands[b])[0];
+		let band_name = filter([ phy.default_band, ...bands_order ], (b) => radio.bands[b])[0];
 		if (!band_name)
 			continue;
 
