@@ -1,0 +1,110 @@
+From: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+Subject: [PATCH] net: mdio: bcm-unimac: add clause 45 access
+
+The external 2.5G PHY of the Aruba AP-344 answers only to clause 45.
+
+Bit 0 of MDIO_CFG selects the clause. Clause 45 needs two transfers:
+address (op 0), then write (op 1) or read (op 3). The op codes are from
+mdio_drv_common.c in the Broadcom SDK. apboot on the AP-344 uses the same
+sequence. The driver goes back to clause 22 after each access.
+
+The BCM84880 lists MMDs 4 and 31 in "devices in package", but they do not
+answer. Such a read returns 0xffff.
+
+Signed-off-by: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+---
+--- a/drivers/net/mdio/mdio-bcm-unimac.c
++++ b/drivers/net/mdio/mdio-bcm-unimac.c
+@@ -23,6 +23,8 @@
+ #define  MDIO_READ_FAIL		(1 << 28)
+ #define  MDIO_RD		(2 << 26)
+ #define  MDIO_WR		(1 << 26)
++#define  MDIO_C45_ADDR		(0 << 26)
++#define  MDIO_C45_RD		(3 << 26)
+ #define  MDIO_PMD_SHIFT		21
+ #define  MDIO_PMD_MASK		0x1F
+ #define  MDIO_REG_SHIFT		16
+@@ -151,6 +153,74 @@
+ 	return ret;
+ }
+ 
++/* Clause 45: send the register address first, then the data. The controller
++ * stays in clause 22 mode between the transfers.
++ */
++static int unimac_mdio_c45_xfer(struct unimac_mdio_priv *priv, u32 cmd)
++{
++	int ret;
++
++	unimac_mdio_writel(priv, cmd, MDIO_CMD);
++	unimac_mdio_start(priv);
++
++	ret = priv->wait_func(priv->wait_func_data);
++	if (ret)
++		return ret;
++
++	cmd = unimac_mdio_readl(priv, MDIO_CMD);
++	if (cmd & MDIO_READ_FAIL)
++		return -EIO;
++
++	return cmd & 0xffff;
++}
++
++static int unimac_mdio_c45(struct unimac_mdio_priv *priv, int phy_id,
++			   int devad, int reg, u32 op_data)
++{
++	u32 addr = (phy_id << MDIO_PMD_SHIFT) | (devad << MDIO_REG_SHIFT);
++	u32 cfg;
++	int ret;
++
++	ret = clk_prepare_enable(priv->clk);
++	if (ret)
++		return ret;
++
++	cfg = unimac_mdio_readl(priv, MDIO_CFG);
++	unimac_mdio_writel(priv, cfg & ~MDIO_C22, MDIO_CFG);
++
++	ret = unimac_mdio_c45_xfer(priv, MDIO_C45_ADDR | addr | reg);
++	if (ret >= 0)
++		ret = unimac_mdio_c45_xfer(priv, op_data | addr);
++
++	unimac_mdio_writel(priv, cfg | MDIO_C22, MDIO_CFG);
++	clk_disable_unprepare(priv->clk);
++
++	return ret;
++}
++
++static int unimac_mdio_read_c45(struct mii_bus *bus, int phy_id, int devad,
++				int reg)
++{
++	int ret;
++
++	ret = unimac_mdio_c45(bus->priv, phy_id, devad, reg, MDIO_C45_RD);
++
++	/* The BCM84880 lists MMDs that do not answer. An error would stop the
++	 * scan of the whole bus, so return what an idle bus reads.
++	 */
++	return ret == -EIO ? 0xffff : ret;
++}
++
++static int unimac_mdio_write_c45(struct mii_bus *bus, int phy_id, int devad,
++				 int reg, u16 val)
++{
++	int ret;
++
++	ret = unimac_mdio_c45(bus->priv, phy_id, devad, reg, MDIO_WR | val);
++
++	return ret < 0 ? ret : 0;
++}
++
+ /* Workaround for integrated BCM7xxx Gigabit PHYs which have a problem with
+  * their internal MDIO management controller making them fail to successfully
+  * be read from or written to for the first transaction.  We insert a dummy
+@@ -292,6 +362,8 @@
+ 	bus->parent = &pdev->dev;
+ 	bus->read = unimac_mdio_read;
+ 	bus->write = unimac_mdio_write;
++	bus->read_c45 = unimac_mdio_read_c45;
++	bus->write_c45 = unimac_mdio_write_c45;
+ 	bus->reset = unimac_mdio_reset;
+ 	snprintf(bus->id, MII_BUS_ID_SIZE, "%s-%d", pdev->name, pdev->id);
+ 

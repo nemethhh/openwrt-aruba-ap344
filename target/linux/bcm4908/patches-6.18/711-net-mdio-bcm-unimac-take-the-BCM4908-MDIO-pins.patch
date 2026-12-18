@@ -1,0 +1,66 @@
+From: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+Subject: [PATCH] net: mdio: bcm-unimac: take the MDIO pins on the BCM4908
+
+Bit 0 of the switch control register gives the MDIO pins to the switch.
+The Broadcom SDK clears it before each MDIO access and sets it after.
+apboot does the same, so Linux starts with the bit set and no PHY answers:
+
+  mdio_bus 800c05c0.mdio--1: MDIO device at address 8 is missing.
+
+Clear the bit before the bus scan. The register is an optional resource,
+so nothing changes on other chips.
+
+Signed-off-by: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+---
+--- a/arch/arm64/boot/dts/broadcom/bcmbca/bcm4908.dtsi
++++ b/arch/arm64/boot/dts/broadcom/bcmbca/bcm4908.dtsi
+@@ -280,8 +280,8 @@
+ 
+ 			mdio: mdio@405c0 {
+ 				compatible = "brcm,unimac-mdio";
+-				reg = <0x405c0 0x8>;
+-				reg-names = "mdio";
++				reg = <0x405c0 0x8>, <0x40000 0x4>;
++				reg-names = "mdio", "switch_ctrl";
+ 				#size-cells = <0>;
+ 				#address-cells = <1>;
+ 
+--- a/drivers/net/mdio/mdio-bcm-unimac.c
++++ b/drivers/net/mdio/mdio-bcm-unimac.c
+@@ -37,6 +37,9 @@
+ #define  MDIO_CLK_DIV_MASK	0x3F
+ #define  MDIO_SUPP_PREAMBLE	(1 << 12)
+ 
++/* BCM4908 switch control register, optional second resource */
++#define SWITCH_CTRL_MDIO_MASTER	(1 << 0)
++
+ struct unimac_mdio_priv {
+ 	struct mii_bus		*mii_bus;
+ 	void __iomem		*base;
+@@ -303,6 +306,7 @@
+ 	struct unimac_mdio_priv *priv;
+ 	struct device_node *np;
+ 	struct mii_bus *bus;
++	void __iomem *switch_ctrl;
+ 	struct resource *r;
+ 	int ret;
+ 
+@@ -325,6 +329,18 @@
+ 		return -ENOMEM;
+ 	}
+ 
++	/* The BCM4908 switch can own the MDIO pins. Some bootloaders leave it
++	 * so, and then no PHY answers here. Take the pins for this driver.
++	 */
++	r = platform_get_resource_byname(pdev, IORESOURCE_MEM, "switch_ctrl");
++	if (r) {
++		switch_ctrl = devm_ioremap(&pdev->dev, r->start, resource_size(r));
++		if (!switch_ctrl)
++			return -ENOMEM;
++		writel(readl(switch_ctrl) & ~SWITCH_CTRL_MDIO_MASTER,
++		       switch_ctrl);
++	}
++
+ 	if (of_property_read_u32(np, "clock-frequency", &priv->clk_freq))
+ 		priv->clk_freq = 0;
+ 

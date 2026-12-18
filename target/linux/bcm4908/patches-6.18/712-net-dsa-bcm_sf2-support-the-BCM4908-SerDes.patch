@@ -1,0 +1,382 @@
+From: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+Subject: [PATCH] net: dsa: bcm_sf2: support the BCM4908 SerDes on port 7
+
+Port 7 of the BCM4908 switch can use a SerDes (SGMII and 2500BASE-X).
+Add it as a phylink PCS and select it in the crossbar.
+
+Register values are from ethsw_phy.c in the Broadcom SDK. Differences:
+ - The PLL setup runs for 100M too. The SDK runs it only for 1G and 2.5G.
+ - No RCAL: the termination values stay at their defaults. The SDK does
+   the same when RCAL is not available.
+
+At 2.5G the MAC needs the "speed up" bit together with 1000M, see
+port_sf2mac_cfg_set() in mac_drv_sf2.c of the SDK.
+
+Signed-off-by: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+---
+--- a/arch/arm64/boot/dts/broadcom/bcmbca/bcm4908.dtsi
++++ b/arch/arm64/boot/dts/broadcom/bcmbca/bcm4908.dtsi
+@@ -229,9 +229,11 @@
+ 				      <0x40340 0x30>,
+ 				      <0x40380 0x30>,
+ 				      <0x40600 0x34>,
+-				      <0x40800 0x208>;
++				      <0x40800 0x208>,
++				      <0x403c0 0x14>;
+ 				reg-names = "core", "reg", "intrl2_0",
+-					    "intrl2_1", "fcb", "acb";
++					    "intrl2_1", "fcb", "acb",
++					    "serdes";
+ 				interrupts = <GIC_SPI 57 IRQ_TYPE_LEVEL_HIGH>,
+ 					     <GIC_SPI 58 IRQ_TYPE_LEVEL_HIGH>;
+ 				brcm,num-gphy = <5>;
+--- a/drivers/net/dsa/bcm_sf2.c
++++ b/drivers/net/dsa/bcm_sf2.c
+@@ -520,7 +520,7 @@
+ 	case BCM4908_DEVICE_ID:
+ 		shift = CROSSBAR_BCM4908_INT_P7 * priv->num_crossbar_ext_bits;
+ 		reg &= ~(mask << shift);
+-		if (0) /* FIXME */
++		if (priv->serdes)
+ 			reg |= CROSSBAR_BCM4908_EXT_SERDES << shift;
+ 		else if (priv->int_phy_mask & BIT(7))
+ 			reg |= CROSSBAR_BCM4908_EXT_GPHY4 << shift;
+@@ -740,6 +740,26 @@
+ 
+ 	config->mac_capabilities = MAC_ASYM_PAUSE | MAC_SYM_PAUSE |
+ 		MAC_10 | MAC_100 | MAC_1000;
++
++	if (port == 7 && priv->serdes) {
++		__set_bit(PHY_INTERFACE_MODE_SGMII, interfaces);
++		__set_bit(PHY_INTERFACE_MODE_2500BASEX, interfaces);
++		config->mac_capabilities = MAC_ASYM_PAUSE | MAC_SYM_PAUSE |
++			MAC_100FD | MAC_1000FD | MAC_2500FD;
++	}
++}
++
++static struct phylink_pcs *
++bcm_sf2_sw_mac_select_pcs(struct phylink_config *config,
++			  phy_interface_t interface)
++{
++	struct dsa_port *dp = dsa_phylink_to_port(config);
++	struct bcm_sf2_priv *priv = bcm_sf2_to_priv(dp->ds);
++
++	if (dp->index == 7 && priv->serdes)
++		return &priv->serdes_pcs;
++
++	return NULL;
+ }
+ 
+ static void bcm_sf2_sw_mac_config(struct phylink_config *config,
+@@ -879,6 +899,9 @@
+ 	}
+ 
+ 	switch (speed) {
++	case SPEED_2500:
++		reg |= GMIIP_SPEED_UP_2G | SPDSTS_1000 << SPEED_SHIFT;
++		break;
+ 	case SPEED_1000:
+ 		reg |= SPDSTS_1000 << SPEED_SHIFT;
+ 		break;
+@@ -1223,6 +1246,7 @@
+ }
+ 
+ static const struct phylink_mac_ops bcm_sf2_phylink_mac_ops = {
++	.mac_select_pcs	= bcm_sf2_sw_mac_select_pcs,
+ 	.mac_config	= bcm_sf2_sw_mac_config,
+ 	.mac_link_down	= bcm_sf2_sw_mac_link_down,
+ 	.mac_link_up	= bcm_sf2_sw_mac_link_up,
+@@ -1471,6 +1495,15 @@
+ 		base++;
+ 	}
+ 
++	if (priv->type == BCM4908_DEVICE_ID &&
++	    (priv->port_sts[7].mode == PHY_INTERFACE_MODE_SGMII ||
++	     priv->port_sts[7].mode == PHY_INTERFACE_MODE_2500BASEX)) {
++		priv->serdes = devm_platform_ioremap_resource_byname(pdev, "serdes");
++		if (IS_ERR(priv->serdes))
++			return PTR_ERR(priv->serdes);
++		priv->serdes_pcs.ops = &bcm_sf2_serdes_pcs_ops;
++	}
++
+ 	priv->clk = devm_clk_get_optional(&pdev->dev, "sw_switch");
+ 	if (IS_ERR(priv->clk))
+ 		return PTR_ERR(priv->clk);
+--- a/drivers/net/dsa/bcm_sf2.h
++++ b/drivers/net/dsa/bcm_sf2.h
+@@ -18,6 +18,7 @@
+ #include <linux/types.h>
+ #include <linux/bitops.h>
+ #include <linux/if_vlan.h>
++#include <linux/phylink.h>
+ #include <linux/reset.h>
+ 
+ #include <net/dsa.h>
+@@ -67,6 +68,10 @@
+ 	void __iomem			*fcb;
+ 	void __iomem			*acb;
+ 
++	/* BCM4908 only, mapped when port 7 uses the SerDes */
++	void __iomem			*serdes;
++	struct phylink_pcs		serdes_pcs;
++
+ 	struct reset_control		*rcdev;
+ 
+ 	/* Register offsets indirection tables */
+@@ -234,4 +239,7 @@
+ 				   uint64_t *data);
+ int bcm_sf2_cfp_get_sset_count(struct dsa_switch *ds, int port, int sset);
+ 
++/* BCM4908 SerDes */
++extern const struct phylink_pcs_ops bcm_sf2_serdes_pcs_ops;
++
+ #endif /* __BCM_SF2_H */
+--- a/drivers/net/dsa/bcm_sf2_regs.h
++++ b/drivers/net/dsa/bcm_sf2_regs.h
+@@ -175,6 +175,15 @@
+ #define P7_IRQ_OFF			0
+ #define P_IRQ_OFF(x)			((6 - (x)) * P_NUM_IRQ)
+ 
++/* Register set relative to 'SERDES' (BCM4908) */
++#define SERDES_CNTRL			0x04
++#define  SERDES_IDDQ			(1 << 0)
++#define  SERDES_PWRDWN			(1 << 1)
++#define  SERDES_RESET_PLL		(1 << 3)
++#define  SERDES_RESET_MDIO		(1 << 4)
++#define  SERDES_RESET			(1 << 5)
++#define SERDES_STATUS			0x08
++
+ /* Register set relative to 'ACB' */
+ #define ACB_CONTROL			0x00
+ #define  ACB_EN				(1 << 0)
+@@ -242,6 +251,7 @@
+ #define  RXFLOW_CNTL			(1 << 4)
+ #define  TXFLOW_CNTL			(1 << 5)
+ #define  SW_OVERRIDE			(1 << 6)
++#define  GMIIP_SPEED_UP_2G		(1 << 7)	/* 2.5G, needs SPDSTS_1000 */
+ 
+ #define CORE_WATCHDOG_CTRL		0x001e4
+ #define  SOFTWARE_RESET			(1 << 7)
+--- /dev/null
++++ b/drivers/net/dsa/bcm_sf2_serdes.c
+@@ -0,0 +1,210 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * BCM4908 single-lane SerDes on switch port 7
++ *
++ * Register values come from the Broadcom BCM4908 SDK (ethsw_phy.c).
++ */
++
++#include <linux/bitfield.h>
++#include <linux/delay.h>
++#include <linux/iopoll.h>
++#include <linux/phylink.h>
++
++#include "bcm_sf2.h"
++
++/* MDIO address of the SerDes, the same on all BCM4908 boards in the SDK */
++#define SERDES_MDIO_ADDR		6
++
++/* Registers from 0x8000 are banked: bank in 0x1f, offset in 0x10 - 0x1e */
++#define SERDES_BANK			0x1f
++#define SERDES_BANK_XGXS_BLK0		0x8000
++
++#define SERDES_XGXS_CTRL		0x8000
++#define  SERDES_XGXS_CTRL_BASE		0x0c2f
++#define  SERDES_XGXS_CTRL_PLL_START	BIT(13)
++#define SERDES_RX_AFE_CTRL2		0x80b5
++#define  RX_AFE_CTRL2_DIV4		BIT(1)
++#define  RX_AFE_CTRL2_INPUTERM_LOWZGND	BIT(5)
++#define SERDES_1000X_CTRL1		0x8300
++#define  CTRL1_FIBER_MODE		BIT(0)
++#define  CTRL1_INVERT_SIGNAL_DETECT	BIT(3)
++#define  CTRL1_DISABLE_PLL_PWRDOWN	BIT(6)
++#define  CTRL1_COMMA_DET_EN		BIT(8)
++#define SERDES_1000X_CTRL2		0x8301
++#define  CTRL2_EN_PARALLEL_DET		BIT(0)
++#define  CTRL2_DIS_FALSE_LINK		BIT(1)
++#define  CTRL2_FLT_FORCE_LINK		BIT(2)
++#define SERDES_MISC1			0x8308
++#define  MISC1_REFCLK_50M		(6 << 13)
++#define  MISC1_FORCE_SPEED_2500		BIT(4)
++#define SERDES_OS_MODE			0x834a
++#define  OS_MODE_OS2			0x1	/* 2.5G */
++#define  OS_MODE_OS5			0x3	/* 1.25G */
++#define SERDES_STEP_ONE			0x8473
++#define  STEP_ONE_1G			0x1251
++
++/* "Ref50mVco6p25" in the SDK: PLL for a 50 MHz reference and a 6.25 GHz VCO.
++ * The SDK does not name the single bits. 0x8054 is toggled at the end.
++ */
++static const u16 serdes_pll_50m_6g25[][2] = {
++	{ SERDES_XGXS_CTRL, SERDES_XGXS_CTRL_BASE },
++	{ SERDES_MISC1, MISC1_REFCLK_50M },
++	{ 0x8050, 0x5740 },
++	{ 0x8051, 0x01d0 },
++	{ 0x8052, 0x19f0 },
++	{ 0x8053, 0xaab0 },
++	{ 0x8054, 0x8821 },
++	{ 0x8055, 0x0044 },
++	{ 0x8056, 0x8000 },
++	{ 0x8057, 0x0872 },
++	{ 0x8058, 0x0000 },
++	{ 0x8106, 0x0020 },
++	{ 0x8054, 0x8021 },
++	{ 0x8054, 0x8821 },
++};
++
++static struct bcm_sf2_priv *pcs_to_priv(struct phylink_pcs *pcs)
++{
++	return container_of(pcs, struct bcm_sf2_priv, serdes_pcs);
++}
++
++static int serdes_mii_read(struct bcm_sf2_priv *priv, u8 reg)
++{
++	return mdiobus_read(priv->master_mii_bus, SERDES_MDIO_ADDR, reg);
++}
++
++static void serdes_mii_write(struct bcm_sf2_priv *priv, u8 reg, u16 val)
++{
++	mdiobus_write(priv->master_mii_bus, SERDES_MDIO_ADDR, reg, val);
++}
++
++static void serdes_write(struct bcm_sf2_priv *priv, u16 reg, u16 val)
++{
++	serdes_mii_write(priv, SERDES_BANK, reg & 0xfff0);
++	serdes_mii_write(priv, 0x10 + (reg & 0xf), val);
++	serdes_mii_write(priv, SERDES_BANK, SERDES_BANK_XGXS_BLK0);
++}
++
++static void bcm_sf2_serdes_set_speed(struct bcm_sf2_priv *priv, int speed)
++{
++	struct device *dev = priv->dev->ds->dev;
++	int ret, val, i;
++
++	serdes_mii_write(priv, MII_BMCR, BMCR_RESET);
++	ret = read_poll_timeout(serdes_mii_read, val,
++				val >= 0 && !(val & BMCR_RESET),
++				1000, 2000000, false, priv, MII_BMCR);
++	if (ret) {
++		dev_err(dev, "SerDes reset failed\n");
++		return;
++	}
++
++	for (i = 0; i < ARRAY_SIZE(serdes_pll_50m_6g25); i++)
++		serdes_write(priv, serdes_pll_50m_6g25[i][0],
++			     serdes_pll_50m_6g25[i][1]);
++	usleep_range(1000, 2000);
++
++	serdes_write(priv, SERDES_XGXS_CTRL, SERDES_XGXS_CTRL_BASE);
++
++	switch (speed) {
++	case SPEED_2500:
++		serdes_write(priv, SERDES_1000X_CTRL1,
++			     CTRL1_FIBER_MODE | CTRL1_INVERT_SIGNAL_DETECT |
++			     CTRL1_DISABLE_PLL_PWRDOWN | CTRL1_COMMA_DET_EN);
++		serdes_write(priv, SERDES_MISC1,
++			     MISC1_REFCLK_50M | MISC1_FORCE_SPEED_2500);
++		serdes_write(priv, SERDES_OS_MODE, OS_MODE_OS2);
++		serdes_mii_write(priv, MII_BMCR, BMCR_FULLDPLX | BMCR_SPEED1000);
++		break;
++	case SPEED_1000:
++		serdes_write(priv, SERDES_1000X_CTRL1,
++			     CTRL1_FIBER_MODE | CTRL1_INVERT_SIGNAL_DETECT |
++			     CTRL1_COMMA_DET_EN);
++		serdes_write(priv, SERDES_STEP_ONE, STEP_ONE_1G);
++		serdes_write(priv, SERDES_OS_MODE, OS_MODE_OS5);
++		serdes_mii_write(priv, MII_BMCR, BMCR_FULLDPLX | BMCR_SPEED1000);
++		break;
++	case SPEED_100:
++		serdes_write(priv, SERDES_1000X_CTRL1, CTRL1_COMMA_DET_EN);
++		serdes_write(priv, SERDES_1000X_CTRL2,
++			     CTRL2_EN_PARALLEL_DET | CTRL2_DIS_FALSE_LINK |
++			     CTRL2_FLT_FORCE_LINK);
++		serdes_write(priv, SERDES_STEP_ONE, STEP_ONE_1G);
++		serdes_write(priv, SERDES_OS_MODE, OS_MODE_OS5);
++		serdes_mii_write(priv, MII_BMCR, BMCR_FULLDPLX | BMCR_SPEED100);
++		break;
++	}
++
++	serdes_write(priv, SERDES_XGXS_CTRL,
++		     SERDES_XGXS_CTRL_BASE | SERDES_XGXS_CTRL_PLL_START);
++
++	ret = read_poll_timeout(serdes_mii_read, val,
++				val >= 0 && (val & BMSR_LSTATUS),
++				5000, 200000, false, priv, MII_BMSR);
++	if (ret)
++		dev_warn(dev, "SerDes has no link at %d Mbps, status 0x%02x\n",
++			 speed, readl(priv->serdes + SERDES_STATUS));
++}
++
++static int bcm_sf2_serdes_enable(struct phylink_pcs *pcs)
++{
++	struct bcm_sf2_priv *priv = pcs_to_priv(pcs);
++	u32 reg;
++
++	reg = readl(priv->serdes + SERDES_CNTRL);
++	reg |= SERDES_RESET_PLL | SERDES_RESET_MDIO | SERDES_RESET;
++	reg &= ~(SERDES_IDDQ | SERDES_PWRDWN);
++	writel(reg, priv->serdes + SERDES_CNTRL);
++	usleep_range(1000, 2000);
++	reg &= ~(SERDES_RESET_PLL | SERDES_RESET_MDIO | SERDES_RESET);
++	writel(reg, priv->serdes + SERDES_CNTRL);
++
++	/* The SDK needs this dummy read "to work around ASIC problem" */
++	serdes_mii_read(priv, MII_BMCR);
++	usleep_range(10000, 11000);
++
++	/* RX termination for an AC-coupled link */
++	serdes_write(priv, SERDES_RX_AFE_CTRL2,
++		     RX_AFE_CTRL2_INPUTERM_LOWZGND | RX_AFE_CTRL2_DIV4);
++
++	return 0;
++}
++
++static unsigned int bcm_sf2_serdes_inband_caps(struct phylink_pcs *pcs,
++					       phy_interface_t interface)
++{
++	return LINK_INBAND_DISABLE;
++}
++
++static void bcm_sf2_serdes_get_state(struct phylink_pcs *pcs,
++				     unsigned int neg_mode,
++				     struct phylink_link_state *state)
++{
++	/* Not used: the PHY reports the link, there is no in-band mode */
++	state->link = 0;
++}
++
++static int bcm_sf2_serdes_config(struct phylink_pcs *pcs, unsigned int neg_mode,
++				 phy_interface_t interface,
++				 const unsigned long *advertising,
++				 bool permit_pause_to_mac)
++{
++	/* SGMII needs the speed too, so all setup is in pcs_link_up() */
++	return 0;
++}
++
++static void bcm_sf2_serdes_link_up(struct phylink_pcs *pcs,
++				   unsigned int neg_mode,
++				   phy_interface_t interface,
++				   int speed, int duplex)
++{
++	bcm_sf2_serdes_set_speed(pcs_to_priv(pcs), speed);
++}
++
++const struct phylink_pcs_ops bcm_sf2_serdes_pcs_ops = {
++	.pcs_enable = bcm_sf2_serdes_enable,
++	.pcs_inband_caps = bcm_sf2_serdes_inband_caps,
++	.pcs_get_state = bcm_sf2_serdes_get_state,
++	.pcs_config = bcm_sf2_serdes_config,
++	.pcs_link_up = bcm_sf2_serdes_link_up,
++};
+--- a/drivers/net/dsa/Makefile
++++ b/drivers/net/dsa/Makefile
+@@ -1,6 +1,6 @@
+ # SPDX-License-Identifier: GPL-2.0
+ obj-$(CONFIG_NET_DSA_BCM_SF2)	+= bcm-sf2.o
+-bcm-sf2-objs			:= bcm_sf2.o bcm_sf2_cfp.o
++bcm-sf2-objs			:= bcm_sf2.o bcm_sf2_cfp.o bcm_sf2_serdes.o
+ obj-$(CONFIG_NET_DSA_LOOP)	+= dsa_loop.o
+ obj-$(CONFIG_NET_DSA_KS8995) 	+= ks8995.o
+ obj-$(CONFIG_NET_DSA_MT7530)	+= mt7530.o
