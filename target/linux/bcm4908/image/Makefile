@@ -105,6 +105,23 @@ define Device/aruba_ap-344
 endef
 TARGET_DEVICES += aruba_ap-344
 
+# Runs from NAND. The initramfs of this variant installs the sysupgrade image.
+define Device/aruba_ap-344-nand
+  DEVICE_VENDOR := Aruba
+  DEVICE_MODEL := AP-344
+  DEVICE_VARIANT := NAND
+  DEVICE_DTS := broadcom/bcmbca/bcm4908-aruba-ap-344-nand
+  KERNEL_LOADADDR := 0x80000
+  KERNEL_ENTRY := 0x80000
+  SUPPORTED_DEVICES := aruba,ap-344
+  BOARD_NAME := aruba_ap-344
+  KERNEL := kernel-bin | lzma | ap344-pad-kernel | fit lzma $$(DTS_DIR)/$$(DEVICE_DTS).dtb
+  KERNEL_INITRAMFS := kernel-bin | lzma | ap344-pad-kernel | fit lzma $$(DTS_DIR)/$$(DEVICE_DTS).dtb
+  IMAGES := sysupgrade.bin
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+endef
+TARGET_DEVICES += aruba_ap-344-nand
+
 define Device/asus_gt-ax6000
   DEVICE_VENDOR := ASUS
   DEVICE_MODEL := GT-AX6000

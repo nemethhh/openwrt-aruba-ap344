@@ -188,8 +188,59 @@ platform_check_pkgtb() {
 	[ -n "$(platform_pkgtb_get_image_name "$1" "$cmd" "bootfs")" -a -n "$(platform_pkgtb_get_image_name "$1" "$cmd" "rootfs")" ]
 }
 
+#
+# Aruba AP-344: OpenWrt shares the UBI with the stock OS. The kernel replaces
+# the second stock OS in volume "aos1". apboot needs all other stock volumes.
+#
+
+# The generic NAND code formats the whole UBI if it is not attached, and also
+# writes raw UBI images. Both would erase the stock OS and the apboot settings.
+ap344_check_image() {
+	local dir="sysupgrade-aruba_ap-344"
+	local ubidev=$(nand_find_ubi ubi)
+	local leb_size have need=0 vol part size
+
+	[ -n "$ubidev" ] || {
+		echo "Partition \"ubi\" is not attached. Use the NAND variant of the image."
+		return 1
+	}
+	for vol in env env_backup aos0 ubifs; do
+		[ -n "$(nand_find_volume $ubidev $vol)" ] || {
+			echo "Stock UBI volume \"$vol\" is missing"
+			return 1
+		}
+	done
+
+	leb_size=$(cat /sys/class/ubi/$ubidev/eraseblock_size)
+	for part in kernel root; do
+		size=$(tar xOf "$1" "$dir/$part" 2>/dev/null | wc -c)
+		[ "$size" -gt 0 ] || {
+			echo "Not a sysupgrade image for this device: no $dir/$part"
+			return 1
+		}
+		need=$((need + (size + leb_size - 1) / leb_size))
+	done
+
+	have=$(cat /sys/class/ubi/$ubidev/avail_eraseblocks)
+	for vol in aos1 rootfs rootfs_data; do
+		vol=$(nand_find_volume $ubidev $vol)
+		[ -n "$vol" ] && have=$((have + $(cat /sys/class/ubi/$vol/reserved_ebs)))
+	done
+	# Leave 4 MiB for rootfs_data
+	need=$((need + 4194304 / leb_size))
+	[ "$have" -ge "$need" ] || {
+		echo "Image is too big: needs $need blocks, $have are free"
+		return 1
+	}
+}
+
 platform_check_image() {
 	[ "$#" -gt 1 ] && return 1
+
+	[ "$(board_name)" = "aruba,ap-344" ] && {
+		ap344_check_image "$1"
+		return
+	}
 
 	local expected_image=$(platform_expected_image)
 	local error=0
@@ -388,6 +439,14 @@ platform_do_upgrade_ubi() {
 }
 
 platform_do_upgrade() {
+	[ "$(board_name)" = "aruba,ap-344" ] && {
+		# Check again, "sysupgrade -F" ignores the first result.
+		ap344_check_image "$1" || exit 1
+		CI_KERNPART=aos1
+		nand_do_upgrade "$1"
+		exit 1
+	}
+
 	platform_identify "$1"
 
 	# Try NAND aware UBI upgrade for OpenWrt images

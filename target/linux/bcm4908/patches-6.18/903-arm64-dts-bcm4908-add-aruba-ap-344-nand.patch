@@ -1,0 +1,46 @@
+From: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+Subject: [PATCH] arm64: dts: broadcom: aruba-ap-344: variant to run from NAND
+
+The netboot device tree keeps the whole NAND read-only. This variant makes
+only the last partition writable. It holds the stock UBI with the volumes
+of OpenWrt in it.
+
+Signed-off-by: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
+---
+--- a/arch/arm64/boot/dts/broadcom/bcmbca/Makefile
++++ b/arch/arm64/boot/dts/broadcom/bcmbca/Makefile
+@@ -4,6 +4,7 @@
+ 				bcm4906-tplink-archer-c2300-v1.dtb \
+ 				bcm4906-zyxel-ex3510b.dtb \
+ 				bcm4908-aruba-ap-344.dtb \
++				bcm4908-aruba-ap-344-nand.dtb \
+ 				bcm4908-asus-gt-ac5300.dtb \
+ 				bcm4908-netgear-raxe500.dtb \
+ 				bcm94908.dtb \
+--- /dev/null
++++ b/arch/arm64/boot/dts/broadcom/bcmbca/bcm4908-aruba-ap-344-nand.dts
+@@ -0,0 +1,24 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
++/* Aruba AP-344, OpenWrt installed in NAND. */
++
++#include "bcm4908-aruba-ap-344.dts"
++
++/ {
++	/* apboot puts its own ubi.mtd= options first. They match nothing. */
++	chosen {
++		bootargs = "rdinit=/init ubi.mtd=ubi";
++	};
++};
++
++/* The other partitions keep their own read-only flag. */
++&nandcs {
++	/delete-property/ read-only;
++
++	partitions {
++		/* Stock UBI "aos": also has the apboot settings and the stock OS. */
++		partition@580000 {
++			label = "ubi";
++			/delete-property/ read-only;
++		};
++	};
++};
