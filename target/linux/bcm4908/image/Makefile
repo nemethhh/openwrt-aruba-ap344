@@ -102,6 +102,9 @@ define Device/aruba_ap-344
   # apboot boots a FIT with an lzma kernel at 0x80000, like the stock image.
   KERNEL_INITRAMFS := kernel-bin | lzma | ap344-pad-kernel | fit lzma $$(DTS_DIR)/$$(DEVICE_DTS).dtb
   IMAGES :=
+  # b43-next takes the radios listed in /etc/config/b43-next, brcmfmac the others.
+  DEVICE_PACKAGES := kmod-b43-next kmod-brcmfmac brcmfmac-firmware-4366c0-pcie \
+	wpad-basic-mbedtls ubi-utils
 endef
 TARGET_DEVICES += aruba_ap-344
 
@@ -119,6 +122,8 @@ define Device/aruba_ap-344-nand
   KERNEL_INITRAMFS := kernel-bin | lzma | ap344-pad-kernel | fit lzma $$(DTS_DIR)/$$(DEVICE_DTS).dtb
   IMAGES := sysupgrade.bin
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+  DEVICE_PACKAGES := kmod-b43-next kmod-brcmfmac brcmfmac-firmware-4366c0-pcie \
+	wpad-basic-mbedtls ubi-utils
 endef
 TARGET_DEVICES += aruba_ap-344-nand
 
