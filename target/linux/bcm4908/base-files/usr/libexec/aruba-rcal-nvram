@@ -1,0 +1,91 @@
+#!/usr/bin/ucode
+// Aruba AP-344: write the radio board data (NVRAM text for brcmfmac and
+// b43-next) from the stock "rcal" UBI volume of this unit.
+//
+// Usage: aruba-rcal-nvram <rcal volume> [<MAC of port E0>]
+//
+// The volume has one record every 0x3000 bytes: "Aruba!crc16=XXXX", then the
+// text, closed by ";". The CRC16 covers the rest of the 0x3000 bytes. The
+// stock OS uses the record at 0x3000 for radio 0 (keys "1:") and the record
+// at 0 for radio 1 (keys "2:"). The record at 0x6000 is for another mode.
+
+import { readfile } from 'fs';
+
+const SLOT = 0x3000;
+const HEADER = 16;
+
+// [ offset, key prefix, brcmfmac device path, low byte of the radio MAC ]
+const RADIOS = [
+	[ 0x3000, '1:', 'pcie/1/1/', 0x10 ],
+	[ 0x0000, '2:', 'pcie/2/1/', 0x00 ],
+];
+
+function crc16(data, start, end) {
+	let crc = 0;
+	for (let i = start; i < end; i++) {
+		crc ^= ord(data, i);
+		for (let bit = 0; bit < 8; bit++)
+			crc = (crc & 1) ? ((crc >> 1) ^ 0xA001) : (crc >> 1);
+	}
+	return crc;
+}
+
+function mac_string(mac) {
+	let bytes = [];
+	for (let shift = 40; shift >= 0; shift -= 8)
+		push(bytes, sprintf('%02x', (mac >> shift) & 0xff));
+	return join(':', bytes);
+}
+
+// The stock rule: the last three bytes of the E0 address move up by 4 bits,
+// with the top bit inverted. Each radio has 16 addresses from there.
+function radio_mac(e0, low) {
+	return mac_string((e0 & 0xffffff000000) |
+			  ((((e0 & 0xffffff) << 4) & 0xffffff) ^ 0x800000) | low);
+}
+
+const volume = readfile(ARGV[0]);
+if (volume == null || length(volume) < 2 * SLOT) {
+	warn(`${ARGV[0]}: no rcal volume\n`);
+	exit(1);
+}
+
+let e0 = null;
+if (match(ARGV[1], /^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/))
+	e0 = hex(replace(ARGV[1], /:/g, ''));
+else
+	warn('no MAC address of port E0: the radios keep the address of the board data\n');
+
+let lines = [];
+for (let radio in RADIOS) {
+	let offset = radio[0], prefix = radio[1];
+
+	if (substr(volume, offset, 12) != 'Aruba!crc16=' ||
+	    crc16(volume, offset + HEADER, offset + SLOT) != hex(substr(volume, offset + 12, 4))) {
+		warn(sprintf('no valid record at 0x%x\n', offset));
+		exit(1);
+	}
+
+	let text = substr(volume, offset + HEADER, SLOT - HEADER);
+	let end = index(text, ';');
+	if (end < 0) {
+		warn(sprintf('record at 0x%x has no end\n', offset));
+		exit(1);
+	}
+
+	push(lines, `devpath${substr(prefix, 0, 1)}=${radio[2]}`);
+	for (let entry in split(trim(substr(text, 0, end)), /[ \t\r\n]+/)) {
+		// "sromrev" is the only key without a prefix.
+		if (substr(entry, 0, 2) != prefix)
+			entry = prefix + entry;
+		// Only the stock driver reads these. They belong to the other mode.
+		if (index(entry, '-filter=') >= 0 || index(entry, '5gsplitband=') >= 0)
+			continue;
+		// The records have example addresses of Broadcom, not those of the unit.
+		if (e0 != null && substr(entry, 0, 10) == prefix + 'macaddr=')
+			entry = prefix + 'macaddr=' + radio_mac(e0, radio[3]);
+		push(lines, entry);
+	}
+}
+
+print(join('\n', lines), '\n');

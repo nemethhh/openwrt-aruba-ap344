@@ -1,0 +1,39 @@
+#!/bin/sh /etc/rc.common
+
+# Before b43-next (09) and boot (10), which load the Wi-Fi drivers.
+START=08
+
+# The board data of each radio is calibration data of the unit. The stock OS
+# keeps it in the UBI volume "rcal" in the read-only partition "stock-pdata".
+# The partition is read-only, so UBI attaches it read-only.
+aruba_ap344_board_data() {
+	local file=/lib/firmware/brcm/brcmfmac4366c-pcie.aruba,ap-344.txt
+	local mtd vol mac
+
+	mtd=$(find_mtd_index stock-pdata)
+	[ -n "$mtd" ] || return 1
+	ubiattach -m "$mtd" -d 9 > /dev/null || return 1
+	vol=$(nand_find_volume ubi9 rcal)
+	[ -n "$vol" ] && cat "/dev/$vol" > /tmp/rcal.bin
+	ubidetach -d 9 > /dev/null
+	[ -n "$vol" ] || return 1
+
+	# apboot writes the MAC address of port E0 here.
+	mac=$(tr -d '\0' 2>/dev/null < /proc/device-tree/aruba_aos/wired_mac)
+
+	if /usr/libexec/aruba-rcal-nvram /tmp/rcal.bin "$mac" > /tmp/board-data.txt &&
+	   ! cmp -s /tmp/board-data.txt "$file"; then
+		mkdir -p "${file%/*}"
+		cp /tmp/board-data.txt "$file"
+	fi
+	rm -f /tmp/rcal.bin /tmp/board-data.txt
+}
+
+boot() {
+	case $(board_name) in
+	aruba,ap-344)
+		. /lib/upgrade/nand.sh
+		aruba_ap344_board_data
+		;;
+	esac
+}
