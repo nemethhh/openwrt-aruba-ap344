@@ -1,0 +1,34 @@
+#!/bin/sh
+
+[ -e "/lib/firmware/$FIRMWARE" ] && exit 0
+
+. /lib/functions/caldata.sh
+
+case "$FIRMWARE" in
+"brcm/brcmfmac4366c-pcie.aruba,ap-344.txt")
+	. /lib/upgrade/nand.sh
+
+	# The address of port E0 is the "ethaddr" cell of the apboot settings.
+	mac=$(get_mac_binary /sys/bus/nvmem/devices/ubi*/cells/ethaddr@* 0)
+
+	# The stock OS keeps the board data of the radios in the UBI volume
+	# "rcal". The partition is read-only, so UBI attaches it read-only.
+	mtd=$(find_mtd_index stock-pdata)
+	[ -n "$mtd" ] || caldata_die "no partition stock-pdata"
+	ubiattach -m "$mtd" > /dev/null || caldata_die "cannot attach stock-pdata"
+	vol=$(nand_find_volume "$(nand_find_ubi stock-pdata)" rcal)
+
+	file=/lib/firmware/$FIRMWARE
+	mkdir -p "${file%/*}"
+	[ -n "$vol" ] && /usr/libexec/aruba-rcal-nvram "/dev/$vol" "$mac" > "$file.new"
+	ret=$?
+	ubidetach -m "$mtd" > /dev/null
+
+	if [ "$ret" != 0 ]; then
+		rm -f "$file.new"
+		caldata_die "no board data"
+	fi
+	# The file is not made again while it exists, so never leave half of it.
+	mv "$file.new" "$file"
+	;;
+esac

@@ -2,7 +2,7 @@
 // Aruba AP-344: write the radio board data (NVRAM text for brcmfmac and
 // b43-next) from the stock "rcal" UBI volume of this unit.
 //
-// Usage: aruba-rcal-nvram <rcal volume> [<MAC of port E0>]
+// Usage: aruba-rcal-nvram <rcal volume> <MAC of port E0>
 //
 // The volume has one record every 0x3000 bytes: "Aruba!crc16=XXXX", then the
 // text, closed by ";". The CRC16 covers the rest of the 0x3000 bytes. The
@@ -50,11 +50,11 @@ if (volume == null || length(volume) < 2 * SLOT) {
 	exit(1);
 }
 
-let e0 = null;
-if (match(ARGV[1], /^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/))
-	e0 = hex(replace(ARGV[1], /:/g, ''));
-else
-	warn('no MAC address of port E0: the radios keep the address of the board data\n');
+if (!match(ARGV[1], /^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/)) {
+	warn('no MAC address of port E0\n');
+	exit(1);
+}
+const e0 = hex(replace(ARGV[1], /:/g, ''));
 
 let lines = [];
 for (let radio in RADIOS) {
@@ -82,7 +82,7 @@ for (let radio in RADIOS) {
 		if (index(entry, '-filter=') >= 0 || index(entry, '5gsplitband=') >= 0)
 			continue;
 		// The records have example addresses of Broadcom, not those of the unit.
-		if (e0 != null && substr(entry, 0, 10) == prefix + 'macaddr=')
+		if (substr(entry, 0, 10) == prefix + 'macaddr=')
 			entry = prefix + 'macaddr=' + radio_mac(e0, radio[3]);
 		push(lines, entry);
 	}

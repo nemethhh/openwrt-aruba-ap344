@@ -72,7 +72,8 @@ kernel starts, the AP restarts until you stop it on the serial console.
 
 **Radios.** `/etc/config/b43-next` lists the radios that b43-next drives (both by
 default). Remove a line and reboot to give that radio to brcmfmac. The board data
-and the MAC addresses come from the flash of the AP at each boot.
+and the MAC addresses come from the flash of the AP. The board data file is made
+when a driver first asks for it, and is kept in `/lib/firmware/brcm/`.
 
 **Known issues**
 
