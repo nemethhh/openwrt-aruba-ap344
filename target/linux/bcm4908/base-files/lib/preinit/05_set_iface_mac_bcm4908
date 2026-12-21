@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause
+
+. /lib/functions.sh
+. /lib/functions/system.sh
+
+preinit_set_mac_address() {
+	local wan_mac lan_mac
+
+	case $(board_name) in
+	aruba,ap-344)
+		# apboot writes the address of E0 here. E1 has the next one.
+		wan_mac=$(tr -d '\0' 2>/dev/null < /proc/device-tree/aruba_aos/wired_mac)
+		[ -n "$wan_mac" ] || return 0
+		lan_mac=$(macaddr_add "$wan_mac" 1)
+		# DSA ports copy the address of eth0 when they are made, so set each one.
+		ip link set dev eth0 address "$lan_mac"
+		ip link set dev lan address "$lan_mac"
+		ip link set dev wan address "$wan_mac"
+		;;
+	esac
+}
+
+boot_hook_add preinit_main preinit_set_mac_address
