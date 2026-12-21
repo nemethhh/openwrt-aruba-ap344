@@ -91,9 +91,9 @@ and the MAC addresses come from the flash of the AP at each boot.
 **What to report** (in the issues of this repository): the commit of the image
 (`/etc/openwrt_release`), which radio, band, channel and width, what you did and
 what happened, `dmesg` and `logread` (remove MAC addresses, network names and
-keys), `iw dev`, the output of `ls /proc/device-tree/aruba_aos` and
-`cat /sys/kernel/debug/gpio`, whether `/lib/firmware/brcm/brcmfmac4366c-pcie.aruba,ap-344.txt`
-exists, and speed tests (for example iperf3) with the client's signal level.
+keys), `iw dev`, the output of `cat /sys/kernel/debug/gpio`, whether
+`/lib/firmware/brcm/brcmfmac4366c-pcie.aruba,ap-344.txt` exists, and speed tests
+(for example iperf3) with the client's signal level.
 
 ## Download
 

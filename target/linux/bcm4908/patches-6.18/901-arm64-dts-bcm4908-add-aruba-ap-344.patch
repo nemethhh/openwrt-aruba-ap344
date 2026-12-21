@@ -32,7 +32,7 @@ Signed-off-by: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
  				bcm94908.dtb \
 --- /dev/null
 +++ b/arch/arm64/boot/dts/broadcom/bcmbca/bcm4908-aruba-ap-344.dts
-@@ -0,0 +1,359 @@
+@@ -0,0 +1,385 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 +/*
 + * Aruba AP-344 (Broadcom BCM4908), stock board name "Masterson".
@@ -104,6 +104,8 @@ Signed-off-by: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
 +		label = "wan";
 +		phy-mode = "2500base-x";
 +		phy-handle = <&phy_e0>;
++		nvmem-cells = <&ethaddr 0>;
++		nvmem-cell-names = "mac-address";
 +	};
 +
 +	/*
@@ -123,6 +125,12 @@ Signed-off-by: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
 +			full-duplex;
 +		};
 +	};
++};
++
++/* "lan" (E1) takes the address of eth0. */
++&enet {
++	nvmem-cells = <&ethaddr 1>;
++	nvmem-cell-names = "mac-address";
 +};
 +
 +/*
@@ -274,9 +282,27 @@ Signed-off-by: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
 +		};
 +
 +		partition@580000 {
++			compatible = "linux,ubi";
 +			label = "stock-aos";
 +			reg = <0x580000 0x7a80000>;
 +			read-only;
++
++			volumes {
++				/* apboot settings. apboot also keeps a copy in "env_backup". */
++				ubi-volume-env {
++					volname = "env";
++
++					nvmem-layout {
++						/* The flag byte is a counter. The CRC covers 64 KiB. */
++						compatible = "u-boot,env-redundant-count";
++						env-size = <0x10000>;
++
++						ethaddr: ethaddr {
++							#nvmem-cell-cells = <1>;
++						};
++					};
++				};
++			};
 +		};
 +	};
 +};
