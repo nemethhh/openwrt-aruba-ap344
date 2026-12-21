@@ -32,7 +32,7 @@ Signed-off-by: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
  				bcm94908.dtb \
 --- /dev/null
 +++ b/arch/arm64/boot/dts/broadcom/bcmbca/bcm4908-aruba-ap-344.dts
-@@ -0,0 +1,355 @@
+@@ -0,0 +1,359 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 +/*
 + * Aruba AP-344 (Broadcom BCM4908), stock board name "Masterson".
@@ -343,6 +343,8 @@ Signed-off-by: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
 +		wifi@0,0 {
 +			compatible = "brcm,bcm4329-fmac";
 +			reg = <0x10000 0x0 0x0 0x0 0x0>;
++			/* Its full 5 GHz bands (datasheet) */
++			ieee80211-freq-limit = <5150000 5350000>, <5470000 5850000>;
 +			/*
 +			 * 5 GHz filter switch: GPIO14 high, GPIO15 low. The stock
 +			 * OS uses the same levels in its normal (2.4 + 5 GHz) mode.
@@ -385,6 +387,8 @@ Signed-off-by: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
 +		wifi@0,0 {
 +			compatible = "brcm,bcm4329-fmac";
 +			reg = <0x10000 0x0 0x0 0x0 0x0>;
++			/* Dual-radio mode: radio 1 has only 2.4 GHz (datasheet) */
++			ieee80211-freq-limit = <2400000 2483500>;
 +		};
 +	};
 +};
