@@ -32,7 +32,7 @@ Signed-off-by: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
  				bcm94908.dtb \
 --- /dev/null
 +++ b/arch/arm64/boot/dts/broadcom/bcmbca/bcm4908-aruba-ap-344.dts
-@@ -0,0 +1,338 @@
+@@ -0,0 +1,355 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 +/*
 + * Aruba AP-344 (Broadcom BCM4908), stock board name "Masterson".
@@ -348,6 +348,23 @@ Signed-off-by: Oleksandr Martynenko <30444314+nemethhh@users.noreply.github.com>
 +			 * OS uses the same levels in its normal (2.4 + 5 GHz) mode.
 +			 */
 +			brcm,chip-gpio-out = <0xc000 0x4000>;
++			/* The same levels as hogs, for b43-next's chip GPIO controller */
++			gpio-controller;
++			#gpio-cells = <2>;
++
++			rf-switch-gpio14-hog {
++				gpio-hog;
++				gpios = <14 GPIO_ACTIVE_HIGH>;
++				output-high;
++				line-name = "rf-switch-gpio14";
++			};
++
++			rf-switch-gpio15-hog {
++				gpio-hog;
++				gpios = <15 GPIO_ACTIVE_HIGH>;
++				output-low;
++				line-name = "rf-switch-gpio15";
++			};
 +		};
 +	};
 +};
